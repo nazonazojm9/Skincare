@@ -1310,7 +1310,71 @@
       } catch (e) {}
     }
 
-function saveItems(list) {
+    let saveCloudTimer = null;
+    let applyingRemote = false;
+    let lastCloudJson = "";
+
+async function pullFromCloud() {
+      const sb = getSupabase();
+      if (!sb) return null;
+      const { data, error } = await sb
+        .from("skincare_list")
+        .select("data, updated_at")
+        .eq("id", CLOUD_ROW_ID)
+        .maybeSingle();
+      if (error) throw error;
+      if (!data || data.data == null) return null;
+      const arr = Array.isArray(data.data) ? data.data : [];
+      return arr.map(normalizeItemDates);
+    }
+
+    async function pushToCloud(list) {
+      const sb = getSupabase();
+      if (!sb) return false;
+      const payload = {
+        id: CLOUD_ROW_ID,
+        data: list,
+        updated_at: new Date().toISOString()
+      };
+      const { error } = await sb.from("skincare_list").upsert(payload, { onConflict: "id" });
+      if (error) throw error;
+      lastCloudJson = JSON.stringify(list);
+      return true;
+    }
+
+    async function pullAndApplyCloud({ forceRender = true } = {}) {
+      if (!isCloudConfigured()) return false;
+      const cloudList = await pullAndApplyCloud();
+      if (!Array.isArray(cloudList)) return false;
+
+      const nextJson = JSON.stringify(cloudList);
+      const currentJson = JSON.stringify(items || []);
+
+      applyingRemote = true;
+      try {
+        items = cloudList;
+        saveItemsLocal(items);
+        lastCloudJson = nextJson;
+        if (forceRender && typeof renderAll === "function") {
+          renderAll();
+        }
+      } finally {
+        applyingRemote = false;
+      }
+
+      setSyncStatus(
+        "ok",
+        "☁ 已同步 " +
+          new Date().toLocaleTimeString("zh-HK", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit"
+          })
+      );
+      return currentJson !== nextJson;
+    }
+
+    function saveItems(list) {
       saveItemsLocal(list);
       if (applyingRemote) return;
       if (!isCloudConfigured()) {
@@ -1322,7 +1386,15 @@ function saveItems(list) {
       saveCloudTimer = setTimeout(async () => {
         try {
           await pushToCloud(list);
-          setSyncStatus("ok", "☁ 已同步 " + new Date().toLocaleTimeString("zh-HK", { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+          setSyncStatus(
+            "ok",
+            "☁ 已同步 " +
+              new Date().toLocaleTimeString("zh-HK", {
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit"
+              })
+          );
         } catch (e) {
           console.error(e);
           setSyncStatus("err", "☁ 同步失敗（已存本機）");
@@ -1330,109 +1402,9 @@ function saveItems(list) {
       }, 450);
     }
 
-    let saveCloudTimer = null;
-    let applyingRemote = false;
-    let lastCloudJson = "";
-
- function parseModifiedTs(item) {
-      if (!item || !item.last_modified) return 0;
-      const t = Date.parse(String(item.last_modified).replace(/\//g, "-"));
-      return Number.isNaN(t) ? 0 : t;
-    }
-
-    function itemKey(item, idx = 0) {
-      return item._id ?? item.id ?? `${item.brand || ""}|${item.name_cn || ""}|${item.name_en || ""}|${idx}`;
-    }
-
-    // 按每件產品合併（較新 last_modified 贏；只喺雲端完全冇 row 時先由本機初始化）
-    function mergeLists(localList, remoteList) {
-      const map = new Map();
-      (remoteList || []).forEach((it, i) => {
-        const norm = normalizeItemDates(it);
-        map.set(itemKey(norm, i), norm);
-      });
-      (localList || []).forEach((it, i) => {
-        const norm = normalizeItemDates(it);
-        const key = itemKey(norm, i);
-        const prev = map.get(key);
-        if (!prev) {
-          map.set(key, norm);
-        } else {
-          map.set(key, parseModifiedTs(norm) > parseModifiedTs(prev) ? norm : prev);
-        }
-      });
-      return Array.from(map.values());
-    }
-
-    let lastCloudUpdatedAt = null;
-
-    async function pullFromCloud() {
-      const sb = getSupabase();
-      if (!sb) return { exists: false, list: null, updatedAt: null };
-      const { data, error } = await sb
-        .from("skincare_list")
-        .select("data, updated_at")
-        .eq("id", CLOUD_ROW_ID)
-        .maybeSingle();
-      if (error) throw error;
-      if (!data) return { exists: false, list: null, updatedAt: null };
-      const arr = Array.isArray(data.data) ? data.data.map(normalizeItemDates) : [];
-      return { exists: true, list: arr, updatedAt: data.updated_at || null };
-    }
-
-    async function pushToCloud(list) {
-      const sb = getSupabase();
-      if (!sb) return false;
-      const nowIso = new Date().toISOString();
-      const payload = {
-        id: CLOUD_ROW_ID,
-        data: list,
-        updated_at: nowIso
-      };
-      const { error } = await sb.from("skincare_list").upsert(payload, { onConflict: "id" });
-      if (error) throw error;
-      lastCloudUpdatedAt = nowIso;
-      lastCloudJson = JSON.stringify(list);
-      return true;
-    }
-
-    async function syncWithCloud(reason = "boot") {
-      if (!isCloudConfigured()) return;
-      setSyncStatus("syncing", "☁ 連接雲端…");
-      try {
-        const remote = await pullFromCloud();
-        if (remote.exists && Array.isArray(remote.list)) {
-          const merged = mergeLists(items, remote.list);
-          const mergedJson = JSON.stringify(merged);
-          const remoteJson = JSON.stringify(remote.list);
-
-          applyingRemote = true;
-          try {
-            items = merged;
-            saveItemsLocal(items);
-            renderAll();
-          } finally {
-            applyingRemote = false;
-          }
-
-          // 如果合併後比雲端多咗本地新改動，先補推一次；否則只當由雲端載入
-          if (mergedJson !== remoteJson) {
-            await pushToCloud(items);
-            setSyncStatus("ok", "☁ 已合併並同步雲端");
-          } else {
-            lastCloudUpdatedAt = remote.updatedAt;
-            lastCloudJson = remoteJson;
-            setSyncStatus("ok", reason === "boot" ? "☁ 已由雲端載入" : "☁ 已同步最新雲端");
-          }
-        } else {
-          // 真正唔存在 main row 先初始化上傳
-          await pushToCloud(items);
-          setSyncStatus("ok", "☁ 已上傳本機資料到雲端");
-        }
-      } catch (e) {
-        console.error(e);
-        setSyncStatus("err", "☁ 雲端連接失敗（用本機資料）");
-      }
+    function loadItems() {
+      // sync bootstrap is async in bootApp(); start with local for first paint
+      return loadItemsLocal();
     }
 
     async function bootApp() {
@@ -1445,16 +1417,27 @@ function saveItems(list) {
         return;
       }
 
-      await syncWithCloud("boot");
-      subscribeRealtime();
-
-      document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") {
-          syncWithCloud("resume");
+setSyncStatus("syncing", "☁ 連接雲端…");
+      try {
+        const applied = await pullAndApplyCloud({ forceRender: true });
+        if (!applied) {
+          // 視乎你原本 else 做乜：只更新狀態，唔好夾硬用空陣列蓋走雲端
+          setSyncStatus("ok", "☁ 已同步最新雲端");
         }
-      });
+      } catch (e) {
+        console.error(e);
+        setSyncStatus("err", "☁ 雲端連接失敗");
+      } else {
+          // 雲端未有資料 → 上傳本機
+          await pushToCloud(items);
+          setSyncStatus("ok", "☁ 已上傳本機資料到雲端");
+        }
+        subscribeRealtime();
+      } catch (e) {
+        console.error(e);
+        setSyncStatus("err", "☁ 雲端連接失敗（用本機資料）");
+      }
     }
-
 
     function subscribeRealtime() {
       const sb = getSupabase();
@@ -1967,19 +1950,16 @@ function saveItems(list) {
       renderAll();
     };
 
- window.deleteEntry = function(id) {
-  const idx = items.findIndex(x => x._id === id);
-  if (idx === -1) return;
-  const target = items[idx];
-  if (confirm(`確定要刪除「${target.brand} ${target.name_cn || target.name_en}」？`)) {
-    const d = new Date();
-    const pad = n => String(n).padStart(2, "0");
-    const ts = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    items[idx] = { ...target, _deleted: true, deleted_at: ts, last_modified: ts };
-    saveItems(items);
-    renderAll();
-  }
-};
+    window.deleteEntry = function(id) {
+      const idx = items.findIndex(x => x._id === id);
+      if (idx === -1) return;
+      const target = items[idx];
+      if (confirm(`確定要刪除「${target.brand} ${target.name_cn || target.name_en}」？`)) {
+        items.splice(idx, 1);
+        saveItems(items);
+        renderAll();
+      }
+    };
 
     /* Split Logic */
     function renderSplitPartsRows(defaultVols) {

@@ -1310,6 +1310,26 @@
       } catch (e) {}
     }
 
+function saveItems(list) {
+      saveItemsLocal(list);
+      if (applyingRemote) return;
+      if (!isCloudConfigured()) {
+        setSyncStatus("off", "☁ 雲端：未設定（只用本機）");
+        return;
+      }
+      setSyncStatus("syncing", "☁ 同步中…");
+      clearTimeout(saveCloudTimer);
+      saveCloudTimer = setTimeout(async () => {
+        try {
+          await pushToCloud(list);
+          setSyncStatus("ok", "☁ 已同步 " + new Date().toLocaleTimeString("zh-HK", { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+        } catch (e) {
+          console.error(e);
+          setSyncStatus("err", "☁ 同步失敗（已存本機）");
+        }
+      }, 450);
+    }
+
     let saveCloudTimer = null;
     let applyingRemote = false;
     let lastCloudJson = "";

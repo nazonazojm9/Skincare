@@ -1344,7 +1344,7 @@ async function pullFromCloud() {
 
     async function pullAndApplyCloud({ forceRender = true } = {}) {
       if (!isCloudConfigured()) return false;
-      const cloudList = await pullAndApplyCloud();
+      const cloudList = await pullFromCloud();
       if (!Array.isArray(cloudList)) return false;
 
       const nextJson = JSON.stringify(cloudList);
@@ -1417,27 +1417,32 @@ async function pullFromCloud() {
         return;
       }
 
-setSyncStatus("syncing", "☁ 連接雲端…");
+      setSyncStatus("syncing", "☁ 連接雲端…");
       try {
-        const applied = await pullAndApplyCloud({ forceRender: true });
-        if (!applied) {
-          // 視乎你原本 else 做乜：只更新狀態，唔好夾硬用空陣列蓋走雲端
-          setSyncStatus("ok", "☁ 已同步最新雲端");
-        }
-      } catch (e) {
-        console.error(e);
-        setSyncStatus("err", "☁ 雲端連接失敗");
-      } else {
-          // 雲端未有資料 → 上傳本機
+        const cloudList = await pullFromCloud();
+        if (Array.isArray(cloudList) && cloudList.length > 0) {
+          applyingRemote = true;
+          try {
+            items = cloudList;
+            saveItemsLocal(items);
+            lastCloudJson = JSON.stringify(cloudList);
+            renderAll();
+          } finally {
+            applyingRemote = false;
+          }
+          setSyncStatus("ok", "☁ 已同步最新雲端 (" + items.length + "筆)");
+        } else if (items && items.length > 0) {
           await pushToCloud(items);
-          setSyncStatus("ok", "☁ 已上傳本機資料到雲端");
+          setSyncStatus("ok", "☁ 已首次上傳本機資料到雲端");
+        } else {
+          setSyncStatus("ok", "☁ 雲端已連線（目前無資料）");
         }
         subscribeRealtime();
       } catch (e) {
-        console.error(e);
-        setSyncStatus("err", "☁ 雲端連接失敗（用本機資料）");
+        console.error("Supabase 連線錯誤：", e);
+        setSyncStatus("err", "☁ 雲端連接失敗：" + (e.message || "請檢查資料表設定"));
       }
-    }
+
 
     function subscribeRealtime() {
       const sb = getSupabase();

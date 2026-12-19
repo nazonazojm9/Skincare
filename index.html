@@ -1442,7 +1442,7 @@ async function pullFromCloud() {
         console.error("Supabase 連線錯誤：", e);
         setSyncStatus("err", "☁ 雲端連接失敗：" + (e.message || "請檢查資料表設定"));
       }
-
+}
 
     function subscribeRealtime() {
       const sb = getSupabase();

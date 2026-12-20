@@ -974,6 +974,7 @@
             <option value="f_pore">粉刺/暗瘡/毛孔 (O)</option>
           </select>
           <select id="sortSelect" class="select-storybook">
+            <option value="BRAND">排序：品牌 A→Z（再按商品名）</option>
             <option value="STATUS">排序：使用狀態（未用完優先）</option>
             <option value="EXP_ASC">排序：有效期限（最快到期優先）</option>
             <option value="BUY_DESC">排序：購入時間（最新優先）</option>
@@ -1061,6 +1062,7 @@
                 <option value="NT$">NT$</option>
                 <option value="¥">¥</option>
                 <option value="₩">₩</option>
+                <option value="฿">฿</option>
                 <option value="US$">US$</option>
                 <option value="$">$</option>
               </select>
@@ -1314,7 +1316,7 @@
     let applyingRemote = false;
     let lastCloudJson = "";
 
-async function pullFromCloud() {
+    async function pullFromCloud() {
       const sb = getSupabase();
       if (!sb) return null;
       const { data, error } = await sb
@@ -1342,38 +1344,6 @@ async function pullFromCloud() {
       return true;
     }
 
-    async function pullAndApplyCloud({ forceRender = true } = {}) {
-      if (!isCloudConfigured()) return false;
-      const cloudList = await pullFromCloud();
-      if (!Array.isArray(cloudList)) return false;
-
-      const nextJson = JSON.stringify(cloudList);
-      const currentJson = JSON.stringify(items || []);
-
-      applyingRemote = true;
-      try {
-        items = cloudList;
-        saveItemsLocal(items);
-        lastCloudJson = nextJson;
-        if (forceRender && typeof renderAll === "function") {
-          renderAll();
-        }
-      } finally {
-        applyingRemote = false;
-      }
-
-      setSyncStatus(
-        "ok",
-        "☁ 已同步 " +
-          new Date().toLocaleTimeString("zh-HK", {
-            hour: "2-digit",
-            minute: "2-digit",
-            second: "2-digit"
-          })
-      );
-      return currentJson !== nextJson;
-    }
-
     function saveItems(list) {
       saveItemsLocal(list);
       if (applyingRemote) return;
@@ -1386,15 +1356,7 @@ async function pullFromCloud() {
       saveCloudTimer = setTimeout(async () => {
         try {
           await pushToCloud(list);
-          setSyncStatus(
-            "ok",
-            "☁ 已同步 " +
-              new Date().toLocaleTimeString("zh-HK", {
-                hour: "2-digit",
-                minute: "2-digit",
-                second: "2-digit"
-              })
-          );
+          setSyncStatus("ok", "☁ 已同步 " + new Date().toLocaleTimeString("zh-HK", { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
         } catch (e) {
           console.error(e);
           setSyncStatus("err", "☁ 同步失敗（已存本機）");
@@ -1419,30 +1381,26 @@ async function pullFromCloud() {
 
       setSyncStatus("syncing", "☁ 連接雲端…");
       try {
-        const cloudList = await pullFromCloud();
-        if (Array.isArray(cloudList) && cloudList.length > 0) {
+        const remote = await pullFromCloud();
+        if (remote && remote.length > 0) {
           applyingRemote = true;
-          try {
-            items = cloudList;
-            saveItemsLocal(items);
-            lastCloudJson = JSON.stringify(cloudList);
-            renderAll();
-          } finally {
-            applyingRemote = false;
-          }
-          setSyncStatus("ok", "☁ 已同步最新雲端 (" + items.length + "筆)");
-        } else if (items && items.length > 0) {
-          await pushToCloud(items);
-          setSyncStatus("ok", "☁ 已首次上傳本機資料到雲端");
+          items = remote;
+          saveItemsLocal(items);
+          applyingRemote = false;
+          lastCloudJson = JSON.stringify(items);
+          renderAll();
+          setSyncStatus("ok", "☁ 已由雲端載入");
         } else {
-          setSyncStatus("ok", "☁ 雲端已連線（目前無資料）");
+          // 雲端未有資料 → 上傳本機
+          await pushToCloud(items);
+          setSyncStatus("ok", "☁ 已上傳本機資料到雲端");
         }
         subscribeRealtime();
       } catch (e) {
-        console.error("Supabase 連線錯誤：", e);
-        setSyncStatus("err", "☁ 雲端連接失敗：" + (e.message || "請檢查資料表設定"));
+        console.error(e);
+        setSyncStatus("err", "☁ 雲端連接失敗（用本機資料）");
       }
-}
+    }
 
     function subscribeRealtime() {
       const sb = getSupabase();
@@ -1604,18 +1562,68 @@ async function pullFromCloud() {
       return "shop-default";
     }
 
-    function getCurrencySymbol(shop) {
-      const s = (shop || "").toUpperCase();
-      if (s.startsWith("JP") || s.includes("RAKUTEN") || s.includes("DONKI") || s.includes("MATSUKIYO") || s.includes("DAIKOKU")) {
-        return "¥";
+    // 原價無寫幣值時，跟購入處（同 Excel 邏輯）：
+    // JP→¥  KR→₩  TW→NT$  TH→฿  HK／其他→HK$
+    // 若 orig_price 已寫 US$/¥/₩… 則跟原文，唔覆蓋
+    // 原價幣值：有寫跟原文；無寫跟購入處 + 特殊例外
+    function getCurrencySymbol(shop, item) {
+      const s = (shop || "").toUpperCase().trim();
+      const buyRaw = item ? String(item.buy_date || "").trim() : "";
+      const buyNorm = buyRaw.replace(/[./]/g, "-");
+      const nameBlob = item
+        ? ((item.name_cn || "") + " " + (item.name_en || "") + " " + (item.brand || "")).toUpperCase()
+        : "";
+
+      // —— 免稅店特殊規則 ——
+      // KR/Lotte Duty free → 全部 US$
+      if (s.includes("LOTTE") && (s.includes("DUTY") || s.includes("DUTY FREE") || s.includes("DUTYFREE"))) {
+        return "US$";
       }
-      if (s.startsWith("KR") || s.includes("OLIVE YOUNG") || s.includes("DAISO")) {
-        return "₩";
+      // KR/The Shilla → HK$
+      if (s.includes("SHILLA") || s.includes("THE SHILLA")) {
+        return "HK$";
       }
-      if (s.startsWith("TW")) {
-        return "NT$";
+      // KR/Shinsegae Duty Free
+      if (s.includes("SHINSEGAE")) {
+        // 2025/11/29 → HK$
+        if (buyNorm.startsWith("2025-11-29") || buyNorm === "2025-11-29" || buyRaw.includes("2025-11-29") || buyRaw.includes("2025/11/29")) {
+          return "HK$";
+        }
+        // 2026/11/18
+        if (buyNorm.startsWith("2026-11-18") || buyRaw.includes("2026-11-18") || buyRaw.includes("2026/11/18")) {
+          // MEDIHEAL 玫瑰 PDRN 面膜 → KRW
+          const isRosePdrn =
+            nameBlob.includes("PDRN") &&
+            (nameBlob.includes("玫瑰") || nameBlob.includes("ROSE")) &&
+            (nameBlob.includes("MEDIHEAL") || nameBlob.includes("面膜") || nameBlob.includes("MASK"));
+          if (isRosePdrn) return "₩";
+          // 其他 2026/11/18 → US$
+          return "US$";
+        }
+        // 其他 Shinsegae 日期：預設 US$（免稅店常見）
+        return "US$";
       }
-      return "$";
+
+      // —— 一般地區規則 ——
+      if (s.startsWith("JP")) return "¥";
+      if (s.startsWith("KR")) return "₩";
+      if (s.startsWith("TW")) return "NT$";
+      if (s.startsWith("TH")) return "฿";
+      if (s.startsWith("HK")) return "HK$";
+      if (s.includes("RAKUTEN") || s.includes("MATSUKIYO") || s.includes("DAIKOKU") || s.includes("DONKI") || s.includes("OS DRUG") || s.includes("SUN DRUG")) return "¥";
+      if (s.includes("BIG C") || s.includes("LOTUS")) return "฿";
+      return "HK$";
+    }
+
+    function normalizeCurrencyLabel(curr) {
+      const c = String(curr || "").trim();
+      // 裸 $ 當 HK$（唔好顯示成 US$）
+      if (!c || c === "$") return "HK$";
+      if (/^us\$/i.test(c)) return "US$";
+      if (/^hk\$/i.test(c)) return "HK$";
+      if (/^nt\$/i.test(c)) return "NT$";
+      // ¥ ₩ ฿ £ € 保持
+      return c;
     }
 
     function formatNumberWithCommas(numStr) {
@@ -1626,17 +1634,17 @@ async function pullFromCloud() {
       return parts.join(".");
     }
 
-    function getOriginalPriceParts(val, shop) {
+    function getOriginalPriceParts(val, shop, item) {
       if (val === null || val === undefined || String(val).trim() === "") return null;
       const str = String(val).trim();
-      const prefixMatch = str.match(/^(NT\$|HK\$|US\$|\$|¥|₩|£|€)\s*(.*)$/i);
+      const prefixMatch = str.match(/^(NT\$|HK\$|US\$|\$|¥|₩|฿|£|€)\s*(.*)$/i);
       let curr = "";
       let rawNum = str;
       if (prefixMatch) {
-        curr = prefixMatch[1];
+        curr = normalizeCurrencyLabel(prefixMatch[1]);
         rawNum = prefixMatch[2].trim();
       } else {
-        curr = getCurrencySymbol(shop);
+        curr = getCurrencySymbol(shop, item || { shop: shop });
       }
       const formattedNum = formatNumberWithCommas(rawNum);
       return {
@@ -1646,21 +1654,23 @@ async function pullFromCloud() {
       };
     }
 
-    function formatOriginalPrice(val, shop) {
-      const parts = getOriginalPriceParts(val, shop);
+    function formatOriginalPrice(val, shop, item) {
+      const parts = getOriginalPriceParts(val, shop, item);
       return parts ? parts.combined : "";
     }
 
     function getBuyPriceParts(val) {
       if (val === null || val === undefined || String(val).trim() === "") return null;
       const str = String(val).trim();
-      const prefixMatch = str.match(/^(HK\$|US\$|NT\$|\$|¥|₩|£|€)\s*(.*)$/i);
-      let curr = "$";
+      const prefixMatch = str.match(/^(HK\$|US\$|NT\$|\$|¥|₩|฿|£|€)\s*(.*)$/i);
+      let curr = "HK$";
       let rawNum = str;
       if (prefixMatch) {
-        curr = prefixMatch[1];
+        curr = normalizeCurrencyLabel(prefixMatch[1]);
         rawNum = prefixMatch[2].trim();
       }
+      // 購入價一律以港幣記帳；若只寫數字亦當 HK$
+      if (!prefixMatch) curr = "HK$";
       const formattedNum = formatNumberWithCommas(rawNum);
       return {
         currency: curr,
@@ -1976,7 +1986,7 @@ async function pullFromCloud() {
       const origList = orig ? parseFloat(String(orig.orig_price || "").replace(/[^0-9.]/g, "")) : NaN;
 
       document.getElementById("splitSummaryHint").textContent = orig
-        ? `原裝總容量：${totalOrigVol > 0 ? totalOrigVol + " ml" : "未填寫"}｜原價：${orig.orig_price || "-"}｜購入價：${orig.buy_price ? "$" + orig.buy_price : "-"}`
+        ? `原裝總容量：${totalOrigVol > 0 ? totalOrigVol + " ml" : "未填寫"}｜原價：${orig.orig_price || "-"}｜購入價：${orig.buy_price ? formatBuyPrice(orig.buy_price) : "-"}`
         : "";
 
       container.innerHTML = defaultVols.map((v, i) => `
@@ -2123,16 +2133,16 @@ async function pullFromCloud() {
       document.getElementById("newVol").value = r.vol || "";
       document.getElementById("newShop").value = r.shop || "";
 
-      // Parse currency + amount from orig_price if present
+      // 有寫幣值跟原文；無寫先用 shop 規則（TW→NT$、TH→฿、其他→HK$）
       const origStr = String(r.orig_price || "").trim();
-      const currMatch = origStr.match(/^(HK\$|NT\$|US\$|\$|¥|₩)\s*(.*)$/i);
+      const currMatch = origStr.match(/^(HK\$|NT\$|US\$|\$|¥|₩|฿)\s*(.*)$/i);
       if (currMatch) {
-        document.getElementById("newOrigCurrency").value = currMatch[1];
+        let c = currMatch[1];
+        if (c === "$") c = "HK$";
+        document.getElementById("newOrigCurrency").value = c;
         document.getElementById("newOrigPrice").value = currMatch[2].trim();
       } else {
-        // auto-detect from shop
-        const autoCurr = getCurrencySymbol(r.shop);
-        document.getElementById("newOrigCurrency").value = autoCurr === "NT$" ? "NT$" : (autoCurr === "¥" ? "¥" : (autoCurr === "₩" ? "₩" : "HK$"));
+        document.getElementById("newOrigCurrency").value = getCurrencySymbol(r.shop, r);
         document.getElementById("newOrigPrice").value = origStr;
       }
 
@@ -2164,19 +2174,23 @@ async function pullFromCloud() {
     };
 
     function compareBrandThenName(a, b) {
+      // ① 品牌 A→Z（英文／數字優先；大小寫唔分）
       const brandA = String(a.brand || "").trim();
       const brandB = String(b.brand || "").trim();
       const bCmp = brandA.localeCompare(brandB, "en", { sensitivity: "base", numeric: true });
       if (bCmp !== 0) return bCmp;
 
-      const nameA = String(a.name_en || a.name_cn || "").trim();
-      const nameB = String(b.name_en || b.name_cn || "").trim();
-      const nCmp = nameA.localeCompare(nameB, "en", { sensitivity: "base", numeric: true });
-      if (nCmp !== 0) return nCmp;
-
+      // ② 同一品牌：先中文商品名，再英文名
       const cnA = String(a.name_cn || "").trim();
       const cnB = String(b.name_cn || "").trim();
-      return cnA.localeCompare(cnB, "zh-Hant", { sensitivity: "base", numeric: true });
+      if (cnA || cnB) {
+        const cCmp = cnA.localeCompare(cnB, "zh-Hant", { sensitivity: "base", numeric: true });
+        if (cCmp !== 0) return cCmp;
+      }
+
+      const enA = String(a.name_en || "").trim();
+      const enB = String(b.name_en || "").trim();
+      return enA.localeCompare(enB, "en", { sensitivity: "base", numeric: true });
     }
 
     function sortItemsList(rows) {
@@ -2210,14 +2224,18 @@ async function pullFromCloud() {
           const vb = isNaN(pb) ? Number.POSITIVE_INFINITY : pb;
           return (va - vb) || compareBrandThenName(a, b);
         }
-        // Default: STATUS (in-use / unopened first, finished/gifted at bottom), then Brand > Product Name alphabetical
-        const rank = (item) => {
-          if (isFinished(item)) return 3;
-          if (isGifted(item)) return 2;
-          if (isInUse(item)) return 0;
-          return 1; // unopened
-        };
-        return (rank(a) - rank(b)) || compareBrandThenName(a, b);
+        if (sortBy === "STATUS") {
+          // 使用狀態優先，同狀態內再按品牌→商品名
+          const rank = (item) => {
+            if (isFinished(item)) return 3;
+            if (isGifted(item)) return 2;
+            if (isInUse(item)) return 0;
+            return 1; // unopened
+          };
+          return (rank(a) - rank(b)) || compareBrandThenName(a, b);
+        }
+        // Default BRAND：品牌 A→Z，再商品名
+        return compareBrandThenName(a, b);
       });
     }
 
@@ -2230,7 +2248,7 @@ async function pullFromCloud() {
             const linkMeta = buildProductLinkAndBadge(row);
             const thumbHtml = buildRealProductThumbHtml(row, linkMeta);
             const shopClass = getShopStyleClass(row.shop, row.brand);
-            const origPriceFormatted = formatOriginalPrice(row.orig_price, row.shop);
+            const origPriceFormatted = formatOriginalPrice(row.orig_price, row.shop, row);
             const buyPriceFormatted = formatBuyPrice(row.buy_price);
             const fnLabels = [];
             if (row.f_moist === "O") fnLabels.push("保濕");
@@ -2315,7 +2333,7 @@ async function pullFromCloud() {
                 const linkMeta = buildProductLinkAndBadge(row);
                 const thumbHtml = buildRealProductThumbHtml(row, linkMeta);
                 const shopClass = getShopStyleClass(row.shop, row.brand);
-                const origParts = getOriginalPriceParts(row.orig_price, row.shop);
+                const origParts = getOriginalPriceParts(row.orig_price, row.shop, row);
                 const buyParts = getBuyPriceParts(row.buy_price);
                 return `
                   <tr class="${finished ? "row-finished" : ""}">
@@ -2579,7 +2597,7 @@ async function pullFromCloud() {
       ];
       let xmlRows = `<tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join("")}</tr>`;
       items.forEach(r => {
-        const origFmt = formatOriginalPrice(r.orig_price, r.shop);
+        const origFmt = formatOriginalPrice(r.orig_price, r.shop, r);
         const buyFmt = formatBuyPrice(r.buy_price);
         const cells = [
           r.type, r.brand, r.name_cn, r.name_en, r.vol,

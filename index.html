@@ -1290,6 +1290,8 @@
       return out;
     }
 
+    record = window.applyFinishedRule(record);
+    
     function getInitialData() {
       const raw = document.getElementById("initialSkincareData").textContent;
       return JSON.parse(raw).map((item, idx) => normalizeItemDates({ ...item, _id: idx + 1 }));

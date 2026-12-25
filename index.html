@@ -921,37 +921,7 @@
     }
   </style>
 </head>
-  <script>
-(() => {
-  function hasFinishedDate(finishedAt) {
-    const v = String(finishedAt ?? "").trim();
-    // 只要唔係空值（包括日期、"?"、"N/A"、"NA"）都當做已用完
-    return v !== "";
-  }
 
-  function applyFinishedRule(item) {
-    if (!item || typeof item !== "object") return item;
-    if (hasFinishedDate(item.finished_at)) {
-      return { ...item, status: "已用完" };
-    }
-    return item;
-  }
-
-  // 暴露畀你原本嘅表單／同步 code 呼叫
-  window.hasFinishedDate = hasFinishedDate;
-  window.applyFinishedRule = applyFinishedRule;
-
-  // 如果你份 HTML 有全域 items 陣列同 render 函式，載入後自動套用一次
-  document.addEventListener("DOMContentLoaded", () => {
-    if (Array.isArray(window.items)) {
-      window.items = window.items.map(applyFinishedRule);
-      if (typeof window.saveLocalItems === "function") window.saveLocalItems();
-      if (typeof window.renderStats === "function") window.renderStats();
-      if (typeof window.renderList === "function") window.renderList();
-    }
-  });
-})();
-</script>
 <body>
   <div class="app-wrap">
     <!-- Top Banner -->
@@ -1289,8 +1259,6 @@
       }
       return out;
     }
-
-    record = window.applyFinishedRule(record);
     
     function getInitialData() {
       const raw = document.getElementById("initialSkincareData").textContent;
@@ -1486,10 +1454,9 @@
     }
 
     function isFinished(item) {
-      // Haru items only count as finished if they have a real end_date (not empty / N/A)
+      // 用完日期有填就當已用完：真實日期、?、N/A 都算
       const end = String(item.end_date || "").trim();
-      if (!end || end.toUpperCase() === "N/A" || end === "?") return false;
-      return true;
+      return end.length > 0;
     }
 
     function isGifted(item) {

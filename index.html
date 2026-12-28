@@ -131,6 +131,8 @@
       transition: transform 0.12s ease;
     }
     .btn-storybook:active { transform: scale(0.97); }
+    .btn-storybook:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-storybook:disabled:active { transform: none; }
     .btn-storybook.export-btn { background-color: var(--bamboo); }
     .btn-storybook.secondary-btn { background-color: var(--gold); }
     .btn-storybook.info-btn { background-color: var(--aqua); }
@@ -937,6 +939,7 @@
       </div>
       <div class="toolbar-actions">
         <button type="button" class="btn-storybook" id="openAddModalBtn">＋ 新增</button>
+        <button type="button" class="btn-storybook info-btn" id="undoBtn" disabled title="復原上一次修改（新增／編輯／刪除／改日期等）">↩ 復原上一步</button>
         <button type="button" class="btn-storybook info-btn" id="toggleAnalyticsBtn">📊 花費與庫存統計</button>
         <button type="button" class="btn-storybook export-btn" id="exportExcelBtn">匯出 Excel</button>
         <button type="button" class="btn-storybook secondary-btn" id="exportJsonBtn">備份 JSON</button>
@@ -1320,6 +1323,45 @@
     let applyingRemote = false;
     let lastCloudJson = "";
 
+    // ===== Undo（復原上一步）=====
+    // 每次 saveItems 前，將「改之前」嘅成份清單快照入 stack，
+    // 所以新增／編輯（包括改錯日期）／刪除／分裝／匯入／重設都可以逐步復原。
+    const UNDO_LIMIT = 20;
+    let undoStack = [];
+    let currentSnapshotJson = "";
+    let isUndoing = false;
+
+    function updateUndoButton() {
+      const btn = document.getElementById("undoBtn");
+      if (!btn) return;
+      btn.disabled = undoStack.length === 0;
+      btn.textContent = undoStack.length > 0
+        ? `↩ 復原上一步 (${undoStack.length})`
+        : "↩ 復原上一步";
+    }
+
+    // 載入本機／雲端資料嗰陣重設基準，唔好將其他裝置嘅更新當成自己嘅一步嚟復原
+    function resetUndoHistory(list) {
+      undoStack = [];
+      currentSnapshotJson = JSON.stringify(list || []);
+      updateUndoButton();
+    }
+
+    function undoLastChange() {
+      if (undoStack.length === 0) return;
+      const prevJson = undoStack.pop();
+      isUndoing = true;
+      try {
+        items = JSON.parse(prevJson).map(normalizeItemDates);
+        saveItems(items);
+        renderAll();
+      } finally {
+        isUndoing = false;
+        updateUndoButton();
+      }
+    }
+    // ===== /Undo =====
+
     async function pullFromCloud() {
       const sb = getSupabase();
       if (!sb) return null;
@@ -1349,6 +1391,13 @@
     }
 
     function saveItems(list) {
+      const newJson = JSON.stringify(list);
+      if (!applyingRemote && !isUndoing && currentSnapshotJson && currentSnapshotJson !== newJson) {
+        undoStack.push(currentSnapshotJson);
+        if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+      }
+      currentSnapshotJson = newJson;
+      updateUndoButton();
       saveItemsLocal(list);
       if (applyingRemote) return;
       if (!isCloudConfigured()) {
@@ -1375,6 +1424,7 @@
 
     async function bootApp() {
       items = loadItemsLocal();
+      resetUndoHistory(items);
       saveItemsLocal(items);
       renderAll();
 
@@ -1389,6 +1439,7 @@
         if (remote && remote.length > 0) {
           applyingRemote = true;
           items = remote;
+          resetUndoHistory(items);
           saveItemsLocal(items);
           applyingRemote = false;
           lastCloudJson = JSON.stringify(items);
@@ -1422,6 +1473,7 @@
               if (incoming === lastCloudJson || incoming === JSON.stringify(items)) return;
               applyingRemote = true;
               items = arr.map(normalizeItemDates);
+              resetUndoHistory(items);
               saveItemsLocal(items);
               lastCloudJson = incoming;
               applyingRemote = false;
@@ -2490,6 +2542,15 @@
     }
 
     document.getElementById("openAddModalBtn").addEventListener("click", openNewModal);
+    document.getElementById("undoBtn").addEventListener("click", undoLastChange);
+    document.addEventListener("keydown", (e) => {
+      const t = e.target;
+      const typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+      if (!typing && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        undoLastChange();
+      }
+    });
     document.getElementById("fabAddBtn").addEventListener("click", openNewModal);
     document.getElementById("closeAddModalBtn").addEventListener("click", () => addModal.classList.remove("open"));
     document.getElementById("cancelAddBtn").addEventListener("click", () => addModal.classList.remove("open"));

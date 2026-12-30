@@ -328,7 +328,7 @@
       border: 3px solid var(--ink);
       border-radius: 20px;
       margin-bottom: 18px;
-      overflow: hidden;
+      /* 唔好加 overflow:hidden，否則入面嘅 sticky header 會失效 */
     }
 
     .category-header {
@@ -338,8 +338,13 @@
       gap: 10px;
       padding: 12px 16px;
       border-bottom: 3px solid var(--ink);
+      border-radius: 17px 17px 0 0;
       cursor: pointer;
       user-select: none;
+      /* 碌落去嗰陣黐住頂，知自己睇緊邊個類別；碌到下個類別會俾佢推走 */
+      position: sticky;
+      top: 0;
+      z-index: 40;
     }
 
     .category-title-wrap {
@@ -395,6 +400,17 @@
       line-height: 1.25;
     }
     table.master-table thead th:last-child { border-right: none; }
+
+    /* 闊螢幕：表格唔使橫碌，欄位名可以黐喺類別 header 下面，碌幾耐都知邊欄打邊欄。
+       窄螢幕要橫碌嗰陣 overflow 會令 sticky 失效，所以只喺闊螢幕開。 */
+    @media (min-width: 1380px) {
+      .table-scroll { overflow-x: visible; }
+      table.master-table thead th {
+        position: sticky;
+        top: 55px;
+        z-index: 30;
+      }
+    }
 
     table.master-table tbody td {
       padding: 7px 5px;

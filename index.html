@@ -341,10 +341,6 @@
       border-radius: 17px 17px 0 0;
       cursor: pointer;
       user-select: none;
-      /* 碌落去嗰陣黐住頂，知自己睇緊邊個類別；碌到下個類別會俾佢推走 */
-      position: sticky;
-      top: 0;
-      z-index: 40;
     }
 
     .category-title-wrap {
@@ -401,13 +397,13 @@
     }
     table.master-table thead th:last-child { border-right: none; }
 
-    /* 闊螢幕：表格唔使橫碌，欄位名可以黐喺類別 header 下面，碌幾耐都知邊欄打邊欄。
+    /* 闊螢幕：表格唔使橫碌，淨係欄位名黐住頂（類別行照常碌走），碌幾耐都知邊欄打邊欄。
        窄螢幕要橫碌嗰陣 overflow 會令 sticky 失效，所以只喺闊螢幕開。 */
     @media (min-width: 1380px) {
       .table-scroll { overflow-x: visible; }
       table.master-table thead th {
         position: sticky;
-        top: 55px;
+        top: 0;
         z-index: 30;
       }
     }

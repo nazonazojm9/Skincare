@@ -1541,9 +1541,10 @@
     function isGifted(item) {
       // Haru items are NEVER treated as gifted / 轉讓
       if (isHaru(item)) return false;
+      // 只睇用完日期 N/A 先算轉讓；備註寫 to 邊個可能只係將贈品俾人，
+      // 本體未用完，唔好變灰（例如 TORHOP 桑拿海鹽面膜套組）
       const end = String(item.end_date || "").trim().toUpperCase();
-      const note = String(item.note || "").trim();
-      return end === "N/A" || /(^|\s|包|支|盒|片)to\s/i.test(note);
+      return end === "N/A";
     }
 
     function isUnknownStartDate(val) {
